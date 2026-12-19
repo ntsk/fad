@@ -1,6 +1,7 @@
 # fad
 
 [![CI](https://github.com/ntsk/fad/actions/workflows/ci.yml/badge.svg)](https://github.com/ntsk/fad/actions/workflows/ci.yml)
+[![E2E](https://github.com/ntsk/fad/actions/workflows/e2e.yml/badge.svg)](https://github.com/ntsk/fad/actions/workflows/e2e.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 A CLI tool to upload, download, and install APK / AAB releases on Firebase App Distribution.
