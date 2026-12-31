@@ -95,15 +95,12 @@ fn require_terminal() -> Result<()> {
 }
 
 fn save_app_id(app_id: &str) -> Result<()> {
-    let oauth = config::load_optional()?
-        .map(|c| c.oauth)
-        .unwrap_or_default();
     let config = Config {
         app_id: Some(app_id.to_string()),
-        oauth,
+        oauth: config::OauthConfig::default(),
     };
     config.project_number()?;
-    config::save(&config)?;
+    config::save_app_id(app_id)?;
     println!(
         "Saved app_id {app_id} to {}",
         config::config_path()?.display()

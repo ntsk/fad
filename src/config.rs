@@ -1,28 +1,20 @@
 use anyhow::{bail, Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 pub struct Config {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub app_id: Option<String>,
-    #[serde(default, skip_serializing_if = "OauthConfig::is_empty")]
+    #[serde(default)]
     pub oauth: OauthConfig,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Deserialize, Default)]
 pub struct OauthConfig {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<String>,
-}
-
-impl OauthConfig {
-    fn is_empty(&self) -> bool {
-        self.client_id.is_none() && self.client_secret.is_none()
-    }
 }
 
 impl Config {
@@ -86,17 +78,34 @@ pub fn load() -> Result<Config> {
     }
 }
 
-pub fn save(config: &Config) -> Result<()> {
+pub fn save_app_id(app_id: &str) -> Result<()> {
     let dir = config_dir()?;
     std::fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
     let path = config_path()?;
-    std::fs::write(&path, to_toml(config)?)
-        .with_context(|| format!("failed to write {}", path.display()))?;
-    Ok(())
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).context(format!("failed to read {}", path.display())),
+    };
+    let updated =
+        set_app_id(&text, app_id).with_context(|| format!("failed to parse {}", path.display()))?;
+    std::fs::write(&path, updated).with_context(|| format!("failed to write {}", path.display()))
 }
 
-fn to_toml(config: &Config) -> Result<String> {
-    toml::to_string(config).context("failed to serialize the config")
+fn set_app_id(text: &str, app_id: &str) -> Result<String> {
+    let mut doc: toml_edit::DocumentMut = text.parse()?;
+    match doc
+        .get_mut("app_id")
+        .and_then(toml_edit::Item::as_value_mut)
+    {
+        Some(value) => {
+            let decor = value.decor().clone();
+            *value = toml_edit::Value::from(app_id);
+            *value.decor_mut() = decor;
+        }
+        None => doc["app_id"] = toml_edit::value(app_id),
+    }
+    Ok(doc.to_string())
 }
 
 #[cfg(test)]
@@ -127,30 +136,6 @@ mod tests {
     }
 
     #[test]
-    fn serializes_config_without_empty_oauth_section() {
-        let config = Config {
-            app_id: Some("1:1:android:a".to_string()),
-            oauth: OauthConfig::default(),
-        };
-        assert_eq!(to_toml(&config).unwrap(), "app_id = \"1:1:android:a\"\n");
-    }
-
-    #[test]
-    fn serialized_config_preserves_oauth_overrides() {
-        let config = Config {
-            app_id: Some("1:1:android:a".to_string()),
-            oauth: OauthConfig {
-                client_id: Some("cid".to_string()),
-                client_secret: Some("cs".to_string()),
-            },
-        };
-        let reparsed: Config = toml::from_str(&to_toml(&config).unwrap()).unwrap();
-        assert_eq!(reparsed.app_id().unwrap(), "1:1:android:a");
-        assert_eq!(reparsed.oauth.client_id.as_deref(), Some("cid"));
-        assert_eq!(reparsed.oauth.client_secret.as_deref(), Some("cs"));
-    }
-
-    #[test]
     fn parses_config_with_only_oauth_section() {
         let config: Config =
             toml::from_str("[oauth]\nclient_id = \"cid\"\nclient_secret = \"cs\"").unwrap();
@@ -165,18 +150,6 @@ mod tests {
         assert!(message.contains("app_id is not set"));
         assert!(message.contains("fad use"));
         assert!(config.project_number().is_err());
-    }
-
-    #[test]
-    fn serializes_oauth_only_config_without_app_id() {
-        let config = Config {
-            app_id: None,
-            oauth: OauthConfig {
-                client_id: Some("cid".to_string()),
-                client_secret: None,
-            },
-        };
-        assert_eq!(to_toml(&config).unwrap(), "[oauth]\nclient_id = \"cid\"\n");
     }
 
     #[test]
