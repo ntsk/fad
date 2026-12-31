@@ -118,7 +118,7 @@ mod tests {
     #[test]
     fn serializes_config_without_empty_oauth_section() {
         let config = Config {
-            app_id: "1:1:android:a".to_string(),
+            app_id: Some("1:1:android:a".to_string()),
             oauth: OauthConfig::default(),
         };
         assert_eq!(to_toml(&config).unwrap(), "app_id = \"1:1:android:a\"\n");
@@ -127,15 +127,44 @@ mod tests {
     #[test]
     fn serialized_config_preserves_oauth_overrides() {
         let config = Config {
-            app_id: "1:1:android:a".to_string(),
+            app_id: Some("1:1:android:a".to_string()),
             oauth: OauthConfig {
                 client_id: Some("cid".to_string()),
                 client_secret: Some("cs".to_string()),
             },
         };
         let reparsed: Config = toml::from_str(&to_toml(&config).unwrap()).unwrap();
-        assert_eq!(reparsed.app_id, "1:1:android:a");
+        assert_eq!(reparsed.app_id().unwrap(), "1:1:android:a");
         assert_eq!(reparsed.oauth.client_id.as_deref(), Some("cid"));
         assert_eq!(reparsed.oauth.client_secret.as_deref(), Some("cs"));
+    }
+
+    #[test]
+    fn parses_config_with_only_oauth_section() {
+        let config: Config =
+            toml::from_str("[oauth]\nclient_id = \"cid\"\nclient_secret = \"cs\"").unwrap();
+        assert!(config.app_id.is_none());
+        assert_eq!(config.oauth.client_id.as_deref(), Some("cid"));
+    }
+
+    #[test]
+    fn missing_app_id_points_to_fad_use() {
+        let config: Config = toml::from_str("[oauth]\nclient_id = \"cid\"").unwrap();
+        let message = config.app_id().unwrap_err().to_string();
+        assert!(message.contains("app_id is not set"));
+        assert!(message.contains("fad use"));
+        assert!(config.project_number().is_err());
+    }
+
+    #[test]
+    fn serializes_oauth_only_config_without_app_id() {
+        let config = Config {
+            app_id: None,
+            oauth: OauthConfig {
+                client_id: Some("cid".to_string()),
+                client_secret: None,
+            },
+        };
+        assert_eq!(to_toml(&config).unwrap(), "[oauth]\nclient_id = \"cid\"\n");
     }
 }

@@ -663,7 +663,7 @@ mod tests {
     #[test]
     fn app_flag_overrides_config_target() {
         let config = resolve_config(Some("1:1234567890:android:abc")).unwrap();
-        assert_eq!(config.app_id, "1:1234567890:android:abc");
+        assert_eq!(config.app_id().unwrap(), "1:1234567890:android:abc");
         assert_eq!(config.project_number().unwrap(), "1234567890");
     }
 
