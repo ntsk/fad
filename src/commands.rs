@@ -322,15 +322,14 @@ enum BinaryKind {
 
 fn detect_binary_kind(path: &Path) -> Result<BinaryKind> {
     let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-    let mut archive =
-        ZipArchive::new(file).context("the downloaded binary is not a valid APK/AAB")?;
+    let mut archive = ZipArchive::new(file).context("the file is not a valid APK/AAB")?;
     if archive.by_name("BundleConfig.pb").is_ok() {
         return Ok(BinaryKind::Aab);
     }
     if archive.by_name("AndroidManifest.xml").is_ok() {
         return Ok(BinaryKind::Apk);
     }
-    bail!("could not determine whether the downloaded binary is an APK or an AAB")
+    bail!("could not determine whether the file is an APK or an AAB")
 }
 
 fn build_universal_apk(
@@ -480,6 +479,23 @@ mod tests {
         let path = dir.path().join("app.bin");
         write_zip(&path, "something-else.txt");
         assert!(detect_binary_kind(&path).is_err());
+    }
+
+    #[test]
+    fn binary_kind_errors_do_not_assume_a_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let not_zip = dir.path().join("notes.txt");
+        std::fs::write(&not_zip, "plain text").unwrap();
+        let other_zip = dir.path().join("other.zip");
+        write_zip(&other_zip, "something-else.txt");
+
+        let not_zip_message = format!("{:#}", detect_binary_kind(&not_zip).err().unwrap());
+        let other_zip_message = format!("{:#}", detect_binary_kind(&other_zip).err().unwrap());
+
+        assert!(not_zip_message.contains("not a valid APK/AAB"));
+        assert!(!not_zip_message.contains("downloaded"));
+        assert!(other_zip_message.contains("APK or an AAB"));
+        assert!(!other_zip_message.contains("downloaded"));
     }
 
     #[test]
