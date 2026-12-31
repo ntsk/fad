@@ -498,22 +498,28 @@ mod tests {
     }
 
     #[test]
-    fn wait_for_code_rejects_state_mismatch() {
+    fn wait_for_code_ignores_state_mismatch() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = listener.local_addr().unwrap();
-        let client = send_request(addr, "/?code=abc123&state=wrong");
+        let client = thread::spawn(move || {
+            let forged = request(addr, "/?code=evil&state=wrong");
+            let callback = request(addr, "/?code=abc123&state=st1");
+            (forged, callback)
+        });
 
-        let err = wait_for_code(&listener, "st1", Duration::from_secs(5)).unwrap_err();
+        let code = wait_for_code(&listener, "st1", Duration::from_secs(5)).unwrap();
 
-        assert!(err.to_string().contains("state parameter mismatch"));
-        assert!(client.join().unwrap().contains("400 Bad Request"));
+        assert_eq!(code, "abc123");
+        let (forged, callback) = client.join().unwrap();
+        assert!(forged.contains("400 Bad Request"));
+        assert!(callback.contains("200 OK"));
     }
 
     #[test]
     fn wait_for_code_reports_denied_authorization() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = listener.local_addr().unwrap();
-        let client = send_request(addr, "/?error=access_denied");
+        let client = send_request(addr, "/?error=access_denied&state=st1");
 
         let err = wait_for_code(&listener, "st1", Duration::from_secs(5)).unwrap_err();
 
@@ -521,6 +527,26 @@ mod tests {
             .to_string()
             .contains("authorization was denied: access_denied"));
         client.join().unwrap();
+    }
+
+    #[test]
+    fn wait_for_code_ignores_error_without_matching_state() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = thread::spawn(move || {
+            let missing = request(addr, "/?error=access_denied");
+            let wrong = request(addr, "/?error=access_denied&state=wrong");
+            let callback = request(addr, "/?code=abc123&state=st1");
+            (missing, wrong, callback)
+        });
+
+        let code = wait_for_code(&listener, "st1", Duration::from_secs(5)).unwrap();
+
+        assert_eq!(code, "abc123");
+        let (missing, wrong, callback) = client.join().unwrap();
+        assert!(missing.contains("400 Bad Request"));
+        assert!(wrong.contains("400 Bad Request"));
+        assert!(callback.contains("200 OK"));
     }
 
     #[test]
