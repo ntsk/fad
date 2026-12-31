@@ -30,6 +30,8 @@ Download the `.deb` for your architecture (amd64 or arm64) from the [latest rele
 sudo apt install ./<DOWNLOADED>.deb
 ```
 
+The prebuilt Linux binaries require glibc 2.28 or later (Debian 10+, Ubuntu 20.04+).
+
 ### Arch Linux (AUR)
 
 Available on the AUR as [`fad-bin`](https://aur.archlinux.org/packages/fad-bin):

@@ -4,6 +4,9 @@ on:
   push:
     tags:
       - "v*"
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
 
 permissions:
   contents: read
@@ -12,13 +15,30 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  check-version:
+    name: Check version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check that the tag matches the crate version
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[0].version')
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::tag $TAG does not match the version in Cargo.toml ($version)"
+            exit 1
+          fi
+
   build:
     name: Build ${{ matrix.target }}
+    needs: check-version
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
     env:
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0-dev' }}
     strategy:
       fail-fast: false
       matrix:
@@ -29,8 +49,10 @@ jobs:
             os: macos-15
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-24.04
+            glibc: "2.28"
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
+            glibc: "2.28"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -40,7 +62,29 @@ jobs:
         with:
           key: ${{ matrix.target }}
       - name: Build
+        if: ${{ !matrix.glibc }}
         run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Install Zig
+        if: ${{ matrix.glibc }}
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - name: Install cargo-zigbuild
+        if: ${{ matrix.glibc }}
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
+        with:
+          tool: cargo-zigbuild
+      - name: Build against glibc ${{ matrix.glibc }}
+        if: ${{ matrix.glibc }}
+        run: cargo zigbuild --release --locked --target ${{ matrix.target }}.${{ matrix.glibc }}
+      - name: Check the required glibc version
+        if: ${{ matrix.glibc }}
+        env:
+          MAX_GLIBC: GLIBC_${{ matrix.glibc }}
+        run: |
+          required=$(objdump -T "target/${{ matrix.target }}/release/fad" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1)
+          echo "The binary requires $required (allowed up to $MAX_GLIBC)"
+          printf '%s\n' "$required" "$MAX_GLIBC" | sort -V -C
+      - name: Smoke test
+        run: target/${{ matrix.target }}/release/fad --version
       - name: Package
         run: |
           staging="fad-${TAG}-${{ matrix.target }}"
@@ -58,6 +102,7 @@ jobs:
         if: contains(matrix.target, 'linux')
         run: cargo deb --no-build --target ${{ matrix.target }} --output "fad-${TAG}-${{ matrix.target }}.deb"
       - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        if: github.ref_type == 'tag'
         with:
           files: |
             fad-*.tar.gz
@@ -67,6 +112,7 @@ jobs:
   update-formula:
     name: Update Homebrew formula
     needs: build
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -115,6 +161,7 @@ jobs:
   publish-aur:
     name: Publish AUR package
     needs: build
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
