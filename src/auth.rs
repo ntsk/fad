@@ -348,12 +348,21 @@ fn handle_connection(stream: &mut TcpStream, expected_state: &str) -> Result<Opt
         return Ok(None);
     };
     let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    if params.get("state").map(String::as_str) != Some(expected_state) {
+        let has_callback_params = params.contains_key("code") || params.contains_key("error");
+        if has_callback_params {
+            respond(stream, "400 Bad Request", "State mismatch");
+        } else {
+            respond(stream, "404 Not Found", "Not found");
+        }
+        return Ok(None);
+    }
     if let Some(error) = params.get("error") {
         respond(stream, "200 OK", "Login failed. You can close this tab.");
         bail!("authorization was denied: {error}");
     }
-    match (params.get("code"), params.get("state")) {
-        (Some(code), Some(state)) if state == expected_state => {
+    match params.get("code") {
+        Some(code) => {
             respond(
                 stream,
                 "200 OK",
@@ -361,11 +370,7 @@ fn handle_connection(stream: &mut TcpStream, expected_state: &str) -> Result<Opt
             );
             Ok(Some(code.clone()))
         }
-        (Some(_), Some(_)) => {
-            respond(stream, "400 Bad Request", "State mismatch");
-            bail!("state parameter mismatch; try `fad login` again");
-        }
-        _ => {
+        None => {
             respond(stream, "404 Not Found", "Not found");
             Ok(None)
         }
