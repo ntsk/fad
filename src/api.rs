@@ -11,6 +11,7 @@ use crate::config::Config;
 
 const BASE_URL: &str = "https://firebaseappdistribution.googleapis.com/v1";
 const UPLOAD_BASE_URL: &str = "https://firebaseappdistribution.googleapis.com/upload/v1";
+const API_TIMEOUT: Duration = Duration::from_secs(30);
 const UPLOAD_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const UPLOAD_POLL_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -132,6 +133,7 @@ impl Release {
 pub struct Client {
     http: reqwest::blocking::Client,
     token: String,
+    api_timeout: Duration,
     base_url: String,
     upload_base_url: String,
     project_number: String,
@@ -163,6 +165,7 @@ impl Client {
         Ok(Self {
             http,
             token,
+            api_timeout: API_TIMEOUT,
             base_url,
             upload_base_url,
             project_number: config.project_number()?,
@@ -192,6 +195,7 @@ impl Client {
                 .http
                 .get(self.releases_url())
                 .query(&[("pageSize", "100")])
+                .timeout(self.api_timeout)
                 .bearer_auth(&self.token);
             if !page_token.is_empty() {
                 request = request.query(&[("pageToken", page_token.as_str())]);
@@ -215,6 +219,7 @@ impl Client {
         let resp = self
             .http
             .get(format!("{}/{release_id}", self.releases_url()))
+            .timeout(self.api_timeout)
             .bearer_auth(&self.token)
             .send()
             .context("failed to reach the App Distribution API")?;
@@ -259,8 +264,8 @@ impl Client {
     }
 
     pub fn upload_release(&self, path: &Path) -> Result<(Release, UploadResult)> {
-        let bytes =
-            std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+        let file =
+            File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
         let file_name = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -272,7 +277,7 @@ impl Client {
             .header("X-Goog-Upload-Protocol", "raw")
             .header("X-Goog-Upload-File-Name", file_name)
             .header("Content-Type", "application/octet-stream")
-            .body(bytes)
+            .body(file)
             .send()
             .context("failed to reach the App Distribution upload API")?;
         let resp = check(resp)?;
@@ -303,6 +308,7 @@ impl Client {
             let resp = self
                 .http
                 .get(format!("{}/{}", self.base_url, operation.name))
+                .timeout(self.api_timeout)
                 .bearer_auth(&self.token)
                 .send()
                 .context("failed to reach the App Distribution API")?;
@@ -316,6 +322,7 @@ impl Client {
             .http
             .patch(format!("{}/{release_name}", self.base_url))
             .query(&[("updateMask", "release_notes.text")])
+            .timeout(self.api_timeout)
             .bearer_auth(&self.token)
             .json(&serde_json::json!({ "releaseNotes": { "text": notes } }))
             .send()
@@ -457,6 +464,49 @@ mod tests {
 
         assert!(err.to_string().contains("API error (500"));
         assert!(err.to_string().contains("boom"));
+    }
+
+    #[test]
+    fn api_requests_time_out_when_the_server_stalls() {
+        let mut server = mockito::Server::new();
+        server
+            .mock("GET", "/projects/1/apps/1:1:android:a/releases")
+            .match_query(Matcher::Any)
+            .with_chunked_body(|writer| {
+                std::thread::sleep(Duration::from_secs(3));
+                writer.write_all(b"{}")
+            })
+            .create();
+        let mut client = test_client(&server);
+        client.api_timeout = Duration::from_millis(200);
+
+        let started = Instant::now();
+        let result = client.list_releases();
+
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn upload_release_sends_the_file_length() {
+        let mut server = mockito::Server::new();
+        let upload = server
+            .mock("POST", "/projects/1/apps/1:1:android:a/releases:upload")
+            .match_header("content-length", "9")
+            .match_body("apk-bytes")
+            .with_body(
+                r#"{"name":"op1","done":true,"response":{"release":{"name":"projects/1/apps/a/releases/r7"}}}"#,
+            )
+            .create();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.apk");
+        std::fs::write(&path, "apk-bytes").unwrap();
+        let mut client = test_client(&server);
+        client.api_timeout = Duration::from_millis(1);
+
+        client.upload_release(&path).unwrap();
+
+        upload.assert();
     }
 
     #[test]
