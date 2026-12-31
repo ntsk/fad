@@ -178,4 +178,41 @@ mod tests {
         };
         assert_eq!(to_toml(&config).unwrap(), "[oauth]\nclient_id = \"cid\"\n");
     }
+
+    #[test]
+    fn set_app_id_creates_entry_in_empty_config() {
+        assert_eq!(
+            set_app_id("", "1:1:android:a").unwrap(),
+            "app_id = \"1:1:android:a\"\n"
+        );
+    }
+
+    #[test]
+    fn set_app_id_preserves_comments_and_unknown_keys() {
+        let text = "# my target\napp_id = \"1:1:android:old\" # staging\nfuture_key = true\n\n# custom client\n[oauth]\nclient_id = \"cid\"\n";
+
+        let updated = set_app_id(text, "1:2:android:new").unwrap();
+
+        assert_eq!(
+            updated,
+            "# my target\napp_id = \"1:2:android:new\" # staging\nfuture_key = true\n\n# custom client\n[oauth]\nclient_id = \"cid\"\n"
+        );
+    }
+
+    #[test]
+    fn set_app_id_adds_entry_before_oauth_section() {
+        let text = "# custom client\n[oauth]\nclient_id = \"cid\"\n";
+
+        let updated = set_app_id(text, "1:1:android:a").unwrap();
+
+        assert!(updated.contains("# custom client\n[oauth]\nclient_id = \"cid\"\n"));
+        let config: Config = toml::from_str(&updated).unwrap();
+        assert_eq!(config.app_id().unwrap(), "1:1:android:a");
+        assert_eq!(config.oauth.client_id.as_deref(), Some("cid"));
+    }
+
+    #[test]
+    fn set_app_id_rejects_invalid_toml() {
+        assert!(set_app_id("app_id = ", "1:1:android:a").is_err());
+    }
 }
