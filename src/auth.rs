@@ -406,13 +406,15 @@ fn save_credentials(credentials: &Credentials) -> Result<()> {
     let dir = config::config_dir()?;
     std::fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
     let path = credentials_path()?;
-    std::fs::write(&path, serde_json::to_vec_pretty(credentials)?)
-        .with_context(|| format!("failed to write {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    }
+    write_private_file(&path, &serde_json::to_vec_pretty(credentials)?)
+        .with_context(|| format!("failed to write {}", path.display()))
+}
+
+fn write_private_file(path: &Path, contents: &[u8]) -> Result<()> {
+    let dir = path.parent().context("the path has no parent directory")?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(contents)?;
+    file.persist(path)?;
     Ok(())
 }
 
