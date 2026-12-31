@@ -99,14 +99,13 @@ fn save_app_id(app_id: &str) -> Result<()> {
         .map(|c| c.oauth)
         .unwrap_or_default();
     let config = Config {
-        app_id: app_id.to_string(),
+        app_id: Some(app_id.to_string()),
         oauth,
     };
     config.project_number()?;
     config::save(&config)?;
     println!(
-        "Saved app_id {} to {}",
-        config.app_id,
+        "Saved app_id {app_id} to {}",
         config::config_path()?.display()
     );
     Ok(())
@@ -158,7 +157,7 @@ fn choose_and_save_app(
     }
     apps.sort_by(|a, b| a.package_name.cmp(&b.package_name));
 
-    let current_app_id = config::load_optional()?.map(|c| c.app_id);
+    let current_app_id = config::load_optional()?.and_then(|c| c.app_id);
     let default_index = current_app_id
         .as_deref()
         .and_then(|current| apps.iter().position(|app| app.app_id == current))
