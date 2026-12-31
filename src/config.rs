@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize)]
 pub struct Config {
-    pub app_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
     #[serde(default, skip_serializing_if = "OauthConfig::is_empty")]
     pub oauth: OauthConfig,
 }
@@ -25,8 +26,19 @@ impl OauthConfig {
 }
 
 impl Config {
+    pub fn app_id(&self) -> Result<&str> {
+        match self.app_id.as_deref() {
+            Some(app_id) => Ok(app_id),
+            None => bail!(
+                "app_id is not set in {}\nRun `fad use` to select an app, or add:\n\n  app_id = \"1:1234567890:android:0a1b2c3d4e5f\"",
+                config_path()?.display()
+            ),
+        }
+    }
+
     pub fn project_number(&self) -> Result<String> {
-        let parts: Vec<&str> = self.app_id.split(':').collect();
+        let app_id = self.app_id()?;
+        let parts: Vec<&str> = app_id.split(':').collect();
         match parts.as_slice() {
             [_, number, _, _]
                 if !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()) =>
@@ -34,8 +46,7 @@ impl Config {
                 Ok((*number).to_string())
             }
             _ => bail!(
-                "invalid app_id \"{}\": expected format like 1:1234567890:android:0a1b2c3d4e5f",
-                self.app_id
+                "invalid app_id \"{app_id}\": expected format like 1:1234567890:android:0a1b2c3d4e5f"
             ),
         }
     }

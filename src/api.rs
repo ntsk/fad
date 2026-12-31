@@ -166,7 +166,7 @@ impl Client {
             base_url,
             upload_base_url,
             project_number: config.project_number()?,
-            app_id: config.app_id.clone(),
+            app_id: config.app_id()?.to_string(),
         })
     }
 

@@ -64,8 +64,8 @@ fn debug_keystore() -> Option<PathBuf> {
 
 fn load_or_select_config() -> Result<Config> {
     match config::load_optional()? {
-        Some(config) => Ok(config),
-        None => {
+        Some(config) if config.app_id.is_some() => Ok(config),
+        _ => {
             let token = auth::get_access_token()?;
             apps::select_and_save(&token)?;
             config::load()
@@ -77,7 +77,7 @@ fn resolve_config(app: Option<&str>) -> Result<Config> {
     match app {
         Some(app_id) => {
             let config = Config {
-                app_id: app_id.to_string(),
+                app_id: Some(app_id.to_string()),
                 oauth: config::OauthConfig::default(),
             };
             config.project_number()?;
