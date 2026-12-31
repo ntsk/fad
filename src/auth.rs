@@ -4,6 +4,7 @@ use base64::Engine;
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use rand::distr::{Alphanumeric, Distribution};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
@@ -52,22 +53,9 @@ pub fn login() -> Result<()> {
     let listener = bind_listener()?;
     let port = listener.local_addr()?.port();
     let redirect_uri = redirect_uri(port);
-    let state: String = Alphanumeric
-        .sample_iter(&mut rand::rng())
-        .take(32)
-        .map(char::from)
-        .collect();
-
-    let mut auth_url = Url::parse(AUTH_URL)?;
-    auth_url
-        .query_pairs_mut()
-        .append_pair("client_id", &client_id)
-        .append_pair("redirect_uri", &redirect_uri)
-        .append_pair("response_type", "code")
-        .append_pair("scope", SCOPES)
-        .append_pair("state", &state)
-        .append_pair("access_type", "offline")
-        .append_pair("prompt", "consent");
+    let state = random_token(32);
+    let code_verifier = random_token(64);
+    let auth_url = authorization_url(&client_id, &redirect_uri, &state, &code_verifier)?;
 
     println!("Opening the browser to sign in...");
     println!("If it does not open automatically, visit:\n\n{auth_url}\n");
@@ -77,25 +65,17 @@ pub fn login() -> Result<()> {
     let code = wait_for_code(&listener, &state, LOGIN_TIMEOUT)?;
 
     let http = crate::http::client();
-    let resp = http
-        .post(TOKEN_URL)
-        .form(&[
-            ("code", code.as_str()),
-            ("client_id", client_id.as_str()),
-            ("client_secret", client_secret.as_str()),
-            ("redirect_uri", redirect_uri.as_str()),
-            ("grant_type", "authorization_code"),
-        ])
-        .send()
-        .context("failed to reach the token endpoint")?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        bail!(
-            "token exchange failed ({status}): {}",
-            resp.text().unwrap_or_default()
-        );
-    }
-    let token: TokenResponse = resp.json().context("failed to parse the token response")?;
+    let token = exchange_code(
+        &http,
+        TOKEN_URL,
+        &CodeExchange {
+            code: &code,
+            client_id: &client_id,
+            client_secret: &client_secret,
+            redirect_uri: &redirect_uri,
+            code_verifier: &code_verifier,
+        },
+    )?;
     let refresh_token = token
         .refresh_token
         .clone()
@@ -118,6 +98,73 @@ pub fn login() -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn random_token(len: usize) -> String {
+    Alphanumeric
+        .sample_iter(&mut rand::rng())
+        .take(len)
+        .map(char::from)
+        .collect()
+}
+
+fn code_challenge(verifier: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+fn authorization_url(
+    client_id: &str,
+    redirect_uri: &str,
+    state: &str,
+    code_verifier: &str,
+) -> Result<Url> {
+    let mut url = Url::parse(AUTH_URL)?;
+    url.query_pairs_mut()
+        .append_pair("client_id", client_id)
+        .append_pair("redirect_uri", redirect_uri)
+        .append_pair("response_type", "code")
+        .append_pair("scope", SCOPES)
+        .append_pair("state", state)
+        .append_pair("access_type", "offline")
+        .append_pair("prompt", "consent")
+        .append_pair("code_challenge", &code_challenge(code_verifier))
+        .append_pair("code_challenge_method", "S256");
+    Ok(url)
+}
+
+struct CodeExchange<'a> {
+    code: &'a str,
+    client_id: &'a str,
+    client_secret: &'a str,
+    redirect_uri: &'a str,
+    code_verifier: &'a str,
+}
+
+fn exchange_code(
+    http: &reqwest::blocking::Client,
+    token_url: &str,
+    exchange: &CodeExchange,
+) -> Result<TokenResponse> {
+    let resp = http
+        .post(token_url)
+        .form(&[
+            ("code", exchange.code),
+            ("client_id", exchange.client_id),
+            ("client_secret", exchange.client_secret),
+            ("redirect_uri", exchange.redirect_uri),
+            ("code_verifier", exchange.code_verifier),
+            ("grant_type", "authorization_code"),
+        ])
+        .send()
+        .context("failed to reach the token endpoint")?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        bail!(
+            "token exchange failed ({status}): {}",
+            resp.text().unwrap_or_default()
+        );
+    }
+    resp.json().context("failed to parse the token response")
 }
 
 pub fn logout() -> Result<()> {
@@ -625,6 +672,100 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn code_challenge_matches_rfc7636_example() {
+        assert_eq!(
+            code_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    #[test]
+    fn random_token_is_alphanumeric_with_requested_length() {
+        let token = random_token(64);
+        assert_eq!(token.len(), 64);
+        assert!(token.chars().all(|c| c.is_ascii_alphanumeric()));
+        assert_ne!(token, random_token(64));
+    }
+
+    #[test]
+    fn authorization_url_carries_pkce_challenge() {
+        let url = authorization_url("cid", "http://127.0.0.1:9005", "st1", "verifier").unwrap();
+
+        let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
+        assert_eq!(params["client_id"], "cid");
+        assert_eq!(params["redirect_uri"], "http://127.0.0.1:9005");
+        assert_eq!(params["response_type"], "code");
+        assert_eq!(params["state"], "st1");
+        assert_eq!(params["access_type"], "offline");
+        assert_eq!(params["code_challenge"], code_challenge("verifier"));
+        assert_eq!(params["code_challenge_method"], "S256");
+        assert!(!url.as_str().contains("verifier"));
+    }
+
+    #[test]
+    fn code_exchange_sends_pkce_verifier() {
+        let mut server = mockito::Server::new();
+        let mock = server
+            .mock("POST", "/token")
+            .match_body(Matcher::AllOf(vec![
+                Matcher::UrlEncoded("grant_type".into(), "authorization_code".into()),
+                Matcher::UrlEncoded("code".into(), "abc123".into()),
+                Matcher::UrlEncoded("client_id".into(), "cid".into()),
+                Matcher::UrlEncoded("client_secret".into(), "cs".into()),
+                Matcher::UrlEncoded("redirect_uri".into(), "http://127.0.0.1:9005".into()),
+                Matcher::UrlEncoded("code_verifier".into(), "verifier".into()),
+            ]))
+            .with_body(r#"{"access_token":"at","expires_in":3600,"refresh_token":"rt"}"#)
+            .create();
+
+        let http = crate::http::client();
+        let token = exchange_code(
+            &http,
+            &format!("{}/token", server.url()),
+            &CodeExchange {
+                code: "abc123",
+                client_id: "cid",
+                client_secret: "cs",
+                redirect_uri: "http://127.0.0.1:9005",
+                code_verifier: "verifier",
+            },
+        )
+        .unwrap();
+
+        assert_eq!(token.access_token, "at");
+        assert_eq!(token.refresh_token.as_deref(), Some("rt"));
+        mock.assert();
+    }
+
+    #[test]
+    fn code_exchange_reports_failure_body() {
+        let mut server = mockito::Server::new();
+        server
+            .mock("POST", "/token")
+            .with_status(400)
+            .with_body(r#"{"error":"invalid_grant"}"#)
+            .create();
+
+        let http = crate::http::client();
+        let err = exchange_code(
+            &http,
+            &format!("{}/token", server.url()),
+            &CodeExchange {
+                code: "abc123",
+                client_id: "cid",
+                client_secret: "cs",
+                redirect_uri: "http://127.0.0.1:9005",
+                code_verifier: "verifier",
+            },
+        )
+        .err()
+        .unwrap();
+
+        assert!(err.to_string().contains("token exchange failed"));
+        assert!(err.to_string().contains("invalid_grant"));
     }
 
     const TEST_PRIVATE_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCfwYtTneIRl8fL\nZQs1o7h35oapgKq4xkTKc49OXfZJBY5XNPuhQmODFKja4Xg6x+AcQcNeavfBg/cS\ndo9MN4oJPtwJr6s6bjr2cdLhCi2fCKYmm2GKEoprWcCHr92C7C2paO7A+zvHBr3E\nreg3C09MjjuIHBbWNr6WG6em8jVyamYKYP+i1Ybb8z1FfMWysAbOpyOiy5lMzt1j\nF6K+VV8MeGqWFWb+R9s5o6L7yXAmjh98mfkdy0qKbDwrOPYy17vcR8UEvlaqpi8t\nLNogE+/sUCEdr28T4iuFDcjFU2sQfXKCrIEW53sFQQyl4oaGCdKfkjqToPHfpKGt\n2dDJXHDTAgMBAAECggEAE7m2FlD8ROfUx4xmYe0hLczM+8jjS4VPoR+7phV7/3As\nLyBfoX2tA9ZdMwl76uYbCeIk2Vej18UPkLwK3YJODO4yBRAnuEM8DInpW9gB4g0T\nVtkApie7551hZF+Wnj/DM5O9Rx6+NsjiTZKbhZBj7jPxrdCqETEZPzeS784gQ0wl\nxvIiaQcEoHytWSB2LQCfZ+MxVQ7X7xh4gumlIBEpAJoytsGp3f0BOLpo9t9xO6qe\nYF4vcpUnrGZ4UVb24kQVJNjR9MFMgtMmSiB3TSXEmzwEVlphT8gR18gRtyH76zGM\nueN3I7KIGa8B5PN6i3CSiOp2Y68ky87p7p2Gs9+bwQKBgQDcCJb4nXx0686jshrN\nKhYUne25fGBVSXgxNOYdF5TB1EaVE6Hc7P0PRzsfMK0tabgSh64VGRQaliOhOFEx\nRNZrZu9GbIoK20POEaSizmOuouSEHH6c3A4U8b/+V+rLpBu0ZiVwXzV4ADwrFTF/\n71J3QV2X0sVBtl0o1JRnKEkx6QKBgQC53pzO3I4qoUOr/oJDBapiSvafq6pA6iSz\nKO/YGri8Cmkn3Cjbsy23ZE9nyVNuTBbnR0jHxk9ZaWVvTAP7ThXVTQrVex9gTnIp\ng5dbNO3TqtcQNkDnJ/d4JWcNZRD1DpDR3sSIlPgfvQsYXEIwQZReOz9p/k92HEEW\n+zPH/L87WwKBgHfKtWblVrzRJM86SB0qrJrM4H/7lvbX6PfhNObhz7s3NrYy2gzN\neXi37xgsCByRUgXEmKIj5S4UT5GWd527PIF8qQhOT1lZxrCKKnf4pYyOYpsKaGQ9\n6ey9MSnn84yq6+prMjbbnuCWQCu0fh6IzPzgOXRO69W60z1HfwQqiq8BAoGATX5e\n6nBSZbuutzr5nG/0Rd7zTEcKSN5WRsw+k18wvlWo2hGUh2UBHoEYCjGKM2ZN9kdm\nNMSduK2UuP58en5n4/KnHbKjtkd+mYhfxosezS1hVUUJclbbeqA9gvwsQb+86YNz\ndW6GtNTgl1t/zRbKgS86lTqObrQA/0/kmvDp2hkCgYBGxnAUQ2Zxm2h8D0M/dTWd\nRzE6PgnhIhhQJM2ydEwpOn9W9MnixCTVH3lZJ25WmtBhWLBoRFYj1KDDODD0sUIM\nJQSVN6ZtqSiYp86uq0W4AASfb4JwbBJqBmmbO8vTPX/RmN61Ou3edwm0lxlMZeSu\nVF203+OAA3KBE2OFlN243Q==\n-----END PRIVATE KEY-----\n";
