@@ -483,6 +483,23 @@ mod tests {
     }
 
     #[test]
+    fn binary_kind_errors_do_not_assume_a_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let not_zip = dir.path().join("notes.txt");
+        std::fs::write(&not_zip, "plain text").unwrap();
+        let other_zip = dir.path().join("other.zip");
+        write_zip(&other_zip, "something-else.txt");
+
+        let not_zip_message = format!("{:#}", detect_binary_kind(&not_zip).err().unwrap());
+        let other_zip_message = format!("{:#}", detect_binary_kind(&other_zip).err().unwrap());
+
+        assert!(not_zip_message.contains("not a valid APK/AAB"));
+        assert!(!not_zip_message.contains("downloaded"));
+        assert!(other_zip_message.contains("APK or an AAB"));
+        assert!(!other_zip_message.contains("downloaded"));
+    }
+
+    #[test]
     fn finds_executables_in_path_dirs() {
         let dir = tempfile::tempdir().unwrap();
         let tool = dir.path().join("sometool");

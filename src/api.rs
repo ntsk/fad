@@ -431,6 +431,7 @@ mod tests {
         let err = test_client(&server).list_releases().unwrap_err();
 
         assert!(err.to_string().contains("fad login"));
+        assert!(err.to_string().contains("GOOGLE_APPLICATION_CREDENTIALS"));
     }
 
     #[test]
