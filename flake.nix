@@ -19,14 +19,6 @@
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
 
-          nativeBuildInputs = with pkgs; [
-            pkg-config
-          ];
-
-          buildInputs = with pkgs; [
-            openssl
-          ];
-
           meta = with pkgs.lib; {
             description = "A CLI tool to upload, download, and install APK / AAB releases on Firebase App Distribution";
             homepage = "https://github.com/ntsk/fad";
@@ -42,8 +34,6 @@
             rust-analyzer
             clippy
             rustfmt
-            pkg-config
-            openssl
           ];
         };
       }
