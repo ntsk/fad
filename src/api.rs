@@ -338,7 +338,9 @@ pub(crate) fn check(resp: reqwest::blocking::Response) -> Result<reqwest::blocki
         return Ok(resp);
     }
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        bail!("authentication failed; run `fad login` again");
+        bail!(
+            "authentication failed; run `fad login` again, or check the service account key in GOOGLE_APPLICATION_CREDENTIALS"
+        );
     }
     let body = resp.text().unwrap_or_default();
     let message = api_error_message(&body);

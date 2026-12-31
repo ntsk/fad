@@ -322,15 +322,14 @@ enum BinaryKind {
 
 fn detect_binary_kind(path: &Path) -> Result<BinaryKind> {
     let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-    let mut archive =
-        ZipArchive::new(file).context("the downloaded binary is not a valid APK/AAB")?;
+    let mut archive = ZipArchive::new(file).context("the file is not a valid APK/AAB")?;
     if archive.by_name("BundleConfig.pb").is_ok() {
         return Ok(BinaryKind::Aab);
     }
     if archive.by_name("AndroidManifest.xml").is_ok() {
         return Ok(BinaryKind::Apk);
     }
-    bail!("could not determine whether the downloaded binary is an APK or an AAB")
+    bail!("could not determine whether the file is an APK or an AAB")
 }
 
 fn build_universal_apk(
