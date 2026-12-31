@@ -4,6 +4,7 @@ use base64::Engine;
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use rand::distr::{Alphanumeric, Distribution};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
@@ -52,22 +53,9 @@ pub fn login() -> Result<()> {
     let listener = bind_listener()?;
     let port = listener.local_addr()?.port();
     let redirect_uri = redirect_uri(port);
-    let state: String = Alphanumeric
-        .sample_iter(&mut rand::rng())
-        .take(32)
-        .map(char::from)
-        .collect();
-
-    let mut auth_url = Url::parse(AUTH_URL)?;
-    auth_url
-        .query_pairs_mut()
-        .append_pair("client_id", &client_id)
-        .append_pair("redirect_uri", &redirect_uri)
-        .append_pair("response_type", "code")
-        .append_pair("scope", SCOPES)
-        .append_pair("state", &state)
-        .append_pair("access_type", "offline")
-        .append_pair("prompt", "consent");
+    let state = random_token(32);
+    let code_verifier = random_token(64);
+    let auth_url = authorization_url(&client_id, &redirect_uri, &state, &code_verifier)?;
 
     println!("Opening the browser to sign in...");
     println!("If it does not open automatically, visit:\n\n{auth_url}\n");
@@ -77,25 +65,17 @@ pub fn login() -> Result<()> {
     let code = wait_for_code(&listener, &state, LOGIN_TIMEOUT)?;
 
     let http = crate::http::client();
-    let resp = http
-        .post(TOKEN_URL)
-        .form(&[
-            ("code", code.as_str()),
-            ("client_id", client_id.as_str()),
-            ("client_secret", client_secret.as_str()),
-            ("redirect_uri", redirect_uri.as_str()),
-            ("grant_type", "authorization_code"),
-        ])
-        .send()
-        .context("failed to reach the token endpoint")?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        bail!(
-            "token exchange failed ({status}): {}",
-            resp.text().unwrap_or_default()
-        );
-    }
-    let token: TokenResponse = resp.json().context("failed to parse the token response")?;
+    let token = exchange_code(
+        &http,
+        TOKEN_URL,
+        &CodeExchange {
+            code: &code,
+            client_id: &client_id,
+            client_secret: &client_secret,
+            redirect_uri: &redirect_uri,
+            code_verifier: &code_verifier,
+        },
+    )?;
     let refresh_token = token
         .refresh_token
         .clone()
@@ -118,6 +98,73 @@ pub fn login() -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn random_token(len: usize) -> String {
+    Alphanumeric
+        .sample_iter(&mut rand::rng())
+        .take(len)
+        .map(char::from)
+        .collect()
+}
+
+fn code_challenge(verifier: &str) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
+}
+
+fn authorization_url(
+    client_id: &str,
+    redirect_uri: &str,
+    state: &str,
+    code_verifier: &str,
+) -> Result<Url> {
+    let mut url = Url::parse(AUTH_URL)?;
+    url.query_pairs_mut()
+        .append_pair("client_id", client_id)
+        .append_pair("redirect_uri", redirect_uri)
+        .append_pair("response_type", "code")
+        .append_pair("scope", SCOPES)
+        .append_pair("state", state)
+        .append_pair("access_type", "offline")
+        .append_pair("prompt", "consent")
+        .append_pair("code_challenge", &code_challenge(code_verifier))
+        .append_pair("code_challenge_method", "S256");
+    Ok(url)
+}
+
+struct CodeExchange<'a> {
+    code: &'a str,
+    client_id: &'a str,
+    client_secret: &'a str,
+    redirect_uri: &'a str,
+    code_verifier: &'a str,
+}
+
+fn exchange_code(
+    http: &reqwest::blocking::Client,
+    token_url: &str,
+    exchange: &CodeExchange,
+) -> Result<TokenResponse> {
+    let resp = http
+        .post(token_url)
+        .form(&[
+            ("code", exchange.code),
+            ("client_id", exchange.client_id),
+            ("client_secret", exchange.client_secret),
+            ("redirect_uri", exchange.redirect_uri),
+            ("code_verifier", exchange.code_verifier),
+            ("grant_type", "authorization_code"),
+        ])
+        .send()
+        .context("failed to reach the token endpoint")?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        bail!(
+            "token exchange failed ({status}): {}",
+            resp.text().unwrap_or_default()
+        );
+    }
+    resp.json().context("failed to parse the token response")
 }
 
 pub fn logout() -> Result<()> {
